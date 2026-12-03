@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Any
+from html import escape
+from typing import Any, NoReturn
 from urllib.parse import urlparse
 
 import frappe
 import requests
 from frappe import _
 
-
 DEFAULT_TIMEOUT = 30
 MAX_PAGES = 100
+
+
+def _throw_meta_error(message: str) -> NoReturn:
+    """Keep error paths terminal despite frappe.throw's None return annotation."""
+    frappe.throw(message)
+    raise frappe.ValidationError(message)
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -26,13 +32,57 @@ def _response_error(response: requests.Response) -> dict[str, Any]:
     return _as_dict(_as_dict(payload).get("error"))
 
 
+def meta_app_mismatch_message(
+    *,
+    account_name: str,
+    app_id: str | None = None,
+    token_app_id: str | None = None,
+) -> str:
+    """Explain how to align credentials without including any secret values."""
+    details = [
+        _("WhatsApp Account {0}: Meta app credentials do not match.").format(
+            escape(account_name)
+        ),
+        _("The access token, App ID and App Secret must all belong to the same Meta app."),
+    ]
+    if app_id:
+        details.append(_("Saved App ID: {0}.").format(escape(app_id)))
+    if token_app_id:
+        details.append(_("The access token belongs to App ID: {0}.").format(escape(token_app_id)))
+    details.extend([
+        _("Choose one of these fixes:"),
+        "<ul><li>" + _(
+            "Keep the current access token: set App ID to the app that issued "
+            "the token and set App Secret to that same app's secret. "
+            "You can find the token's App ID in the "
+            '<a href="https://developers.facebook.com/tools/debug/accesstoken/" '
+            'target="_blank" rel="noopener noreferrer">Meta Access Token Debugger</a>.'
+        ) + "</li><li>" + _(
+            "Keep the saved App ID and App Secret: replace the access token "
+            "with one generated for that app, with the required permissions "
+            "and business asset access."
+        ) + "</li></ul>",
+        _("Save the account, then run validation again."),
+    ])
+    return "<br><br>".join(details)
+
+
 def _meta_error_message(
     response: requests.Response,
     *,
     account_name: str,
     operation: str,
+    app_id: str | None = None,
 ) -> str:
     error = _response_error(response)
+    normalized_message = " ".join(str(error.get("message") or "").casefold().split())
+    if str(error.get("code")) == "100" and (
+        "app_id in the input_token did not match the viewing app" in normalized_message
+    ):
+        return meta_app_mismatch_message(
+            account_name=account_name, app_id=app_id
+        ) + "<br><br>" + _("Meta error code: 100.")
+
     details = []
     meta_message = error.get("message")
     user_message = error.get("error_user_msg")
@@ -74,6 +124,7 @@ def request_meta_json(
     params: dict[str, Any] | None = None,
     json_body: dict[str, Any] | None = None,
     timeout: int = DEFAULT_TIMEOUT,
+    app_id: str | None = None,
 ) -> dict[str, Any]:
     """Make a Graph API request without leaking credentials on failure."""
     try:
@@ -89,7 +140,7 @@ def request_meta_json(
         # Requests exceptions may contain the prepared URL. In particular,
         # debug_token carries the inspected token as a query parameter, so do
         # not include str(exc) in user-facing errors or logs.
-        frappe.throw(
+        _throw_meta_error(
             _("WhatsApp Account {0}: {1} could not reach Meta ({2}).").format(
                 account_name,
                 operation,
@@ -99,18 +150,19 @@ def request_meta_json(
 
     frappe.flags.integration_request = response
     if response.status_code >= 400:
-        frappe.throw(
+        _throw_meta_error(
             _meta_error_message(
                 response,
                 account_name=account_name,
                 operation=operation,
+                app_id=app_id,
             )
         )
 
     try:
         payload = response.json() if response.content else {}
     except (TypeError, ValueError):
-        frappe.throw(
+        _throw_meta_error(
             _("WhatsApp Account {0}: {1} returned invalid JSON.").format(
                 account_name,
                 operation,
@@ -118,7 +170,7 @@ def request_meta_json(
         )
 
     if not isinstance(payload, dict):
-        frappe.throw(
+        _throw_meta_error(
             _("WhatsApp Account {0}: {1} returned an invalid response.").format(
                 account_name,
                 operation,
@@ -155,7 +207,7 @@ def get_paginated_data(
         if not next_url:
             return results
         if not _same_origin(first_url, next_url):
-            frappe.throw(
+            _throw_meta_error(
                 _("WhatsApp Account {0}: Meta returned an unsafe pagination URL.").format(
                     account_name
                 )
@@ -171,7 +223,7 @@ def get_paginated_data(
         )
         data = payload.get("data")
         if not isinstance(data, list):
-            frappe.throw(
+            _throw_meta_error(
                 _("WhatsApp Account {0}: {1} returned an invalid data list.").format(
                     account_name,
                     operation,
@@ -184,11 +236,10 @@ def get_paginated_data(
         next_url = str(raw_next) if raw_next else None
         next_params = None
 
-    frappe.throw(
+    _throw_meta_error(
         _("WhatsApp Account {0}: {1} exceeded {2} pages.").format(
             account_name,
             operation,
             MAX_PAGES,
         )
     )
-    return results

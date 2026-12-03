@@ -66,11 +66,43 @@ Go to **WhatsApp Account** in Frappe and enter your credentials:
 - Phone Number ID
 - Business Account ID
 - App ID
+- App Secret
 - Webhook Verify Token
 
 ![WhatsApp Settings](https://user-images.githubusercontent.com/11792643/198827382-90283b36-f8ab-430e-a909-1b600d6f5da4.png)
 
-### 3. Create Templates
+### 3. Verify Incoming Webhooks
+
+Save the account as **Active**, then select **Validate Meta Connection**. The
+result checks credentials, token scopes, phone ownership, and whether the
+configured Meta app is subscribed to the WhatsApp Business Account (WABA).
+A missing subscription prevents the result from showing **Meta Connection Ready**.
+
+If the subscription is missing, a System Manager with write access can select
+**Subscribe to Webhooks** from the account toolbar or the validation result.
+The action verifies that the token belongs to the configured app, adds the
+subscription only when needed, and reads it back from Meta before reporting
+success. Existing subscriptions require no change.
+
+This action uses the app's existing webhook callback. Configure that callback
+and its `messages` field in Meta separately. If incoming messages should also
+be forwarded to a CRM, assign the account's **WhatsApp Client App**.
+
+See Meta's [WABA subscription documentation](https://www.postman.com/meta/whatsapp-business-platform/request/26gui66/subscribe-to-a-waba).
+
+If validation reports **Meta app credentials do not match**, the access token
+was issued for a different app than the saved **App ID**. All three credentials
+must come from the same Meta app. Choose one fix:
+
+- Keep the token: check its App ID in Meta's Access Token Debugger, then set both
+  **App ID** and **App Secret** to that app's values.
+- Keep the saved App ID and App Secret: generate a replacement token for that
+  app with the required permissions and access to the business assets.
+
+Save the account and validate again. Changing only the App ID can leave the
+App Secret mismatched. See Meta's [token inspection documentation](https://developers.facebook.com/docs/graph-api/reference/debug_token/).
+
+### 4. Create Templates
 Create WhatsApp templates that are approved by Meta:
 
 ![Create Template](https://user-images.githubusercontent.com/11792643/198827355-ebf9c113-f39a-4d37-98f7-38f719fb2d1f.png)

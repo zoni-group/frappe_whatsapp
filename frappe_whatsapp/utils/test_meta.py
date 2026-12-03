@@ -5,7 +5,11 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 from requests import Response
 
-from frappe_whatsapp.utils.meta import get_paginated_data, request_meta_json
+from frappe_whatsapp.utils.meta import (
+    get_paginated_data,
+    meta_app_mismatch_message,
+    request_meta_json,
+)
 
 
 def _response(status: int, payload: dict) -> Response:
@@ -17,6 +21,78 @@ def _response(status: int, payload: dict) -> Response:
 
 
 class TestMetaRequests(FrappeTestCase):
+    @patch("frappe_whatsapp.utils.meta.requests.request")
+    def test_app_mismatch_explains_credentials_and_both_fixes(self, mock_request):
+        for meta_message in (
+            "(#100) The App_id in the input_token did not match the Viewing App",
+            "THE APP_ID IN THE INPUT_TOKEN\n  DID NOT MATCH THE VIEWING APP",
+        ):
+            with self.subTest(meta_message=meta_message):
+                mock_request.return_value = _response(
+                    400, {"error": {"message": meta_message, "code": 100}}
+                )
+
+                with self.assertRaises(frappe.ValidationError) as raised:
+                    request_meta_json(
+                        "GET",
+                        "https://graph.facebook.com/v24.0/debug_token",
+                        account_name="sandbox-account",
+                        operation="access-token inspection",
+                        headers={"Authorization": "Bearer saved-app|private-app-secret"},
+                        params={"input_token": "private-access-token"},
+                        app_id="saved-app",
+                    )
+
+                message = str(raised.exception)
+                self.assertIn("sandbox-account", message)
+                self.assertIn("Meta app credentials do not match", message)
+                self.assertIn("Saved App ID: saved-app", message)
+                self.assertIn("App ID and App Secret must all belong to the same Meta app", message)
+                self.assertIn("Keep the current access token", message)
+                self.assertIn("set App Secret to that same app's secret", message)
+                self.assertIn("Keep the saved App ID and App Secret", message)
+                self.assertIn("replace the access token", message)
+                self.assertIn("Meta Access Token Debugger", message)
+                self.assertIn("Save the account, then run validation again", message)
+                self.assertIn("Meta error code: 100", message)
+                self.assertNotIn("Viewing App", message)
+                self.assertNotIn("private-app-secret", message)
+                self.assertNotIn("private-access-token", message)
+
+    @patch("frappe_whatsapp.utils.meta.requests.request")
+    def test_app_mismatch_guidance_also_works_without_app_id_context(self, mock_request):
+        mock_request.return_value = _response(
+            400,
+            {"error": {
+                "message": "The App_id in the input_token did not match the Viewing App",
+                "code": 100,
+            }},
+        )
+
+        with self.assertRaises(frappe.ValidationError) as raised:
+            request_meta_json(
+                "GET",
+                "https://graph.facebook.com/v24.0/debug_token",
+                account_name="sandbox-account",
+                operation="access-token inspection",
+            )
+
+        message = str(raised.exception)
+        self.assertIn("Meta app credentials do not match", message)
+        self.assertNotIn("Saved App ID:", message)
+        self.assertNotIn("None", message)
+
+    def test_app_mismatch_guidance_escapes_account_and_app_ids(self):
+        message = meta_app_mismatch_message(
+            account_name="<account>", app_id="<saved-app>", token_app_id="<token-app>"
+        )
+
+        self.assertIn("&lt;account&gt;", message)
+        self.assertIn("Saved App ID: &lt;saved-app&gt;", message)
+        self.assertIn("The access token belongs to App ID: &lt;token-app&gt;", message)
+        for raw_value in ("<account>", "<saved-app>", "<token-app>"):
+            self.assertNotIn(raw_value, message)
+
     @patch("frappe_whatsapp.utils.meta.requests.request")
     def test_oauth_error_includes_account_code_and_subcode(self, mock_request):
         mock_request.return_value = _response(
